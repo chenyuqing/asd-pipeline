@@ -1,0 +1,30 @@
+{
+  "notes": "Recommended first-pass labeling template. This file is tied to outputs/run_hybrid_80_100 only.",
+  "source_run_dir": "outputs/run_hybrid_80_100",
+  "source_video": "outputs/01_80s_to_100s.mp4",
+  "time_reference": "All interval timestamps below are local to the 20-second clip and run, from 0.0 to 20.0 seconds.",
+  "relevant_tracks": {
+    "track_0001": {
+      "observed_start_s": 0.0,
+      "observed_end_s": 2.75
+    },
+    "track_0002": {
+      "observed_start_s": 0.0,
+      "observed_end_s": 6.76
+    },
+    "track_0003": {
+      "observed_start_s": 6.76,
+      "observed_end_s": 19.89
+    },
+    "track_0004": {
+      "observed_start_s": 6.88,
+      "observed_end_s": 19.89
+    }
+  },
+  "track_intervals": {
+    "track_0001": [],
+    "track_0002": [],
+    "track_0003": [],
+    "track_0004": []
+  }
+}

@@ -1,0 +1,14 @@
+.DS_Store
+.pycache_tmp/
+.tmp_mpl/
+.tmp_uv_probe/
+.uv-cache/
+.venv/
+.venv-mps-test/
+.venv311/
+.wheelhouse/
+__pycache__/
+*.pyc
+outputs/
+uploads/
+01.mp4

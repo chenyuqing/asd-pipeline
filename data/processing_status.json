@@ -1,0 +1,24 @@
+{
+  "vid_123": {
+    "video_id": "vid_123",
+    "platform": "youtube",
+    "original_filename": "test.mp4",
+    "subtitle_path": "/tmp/vid_123_auto_subtitle.srt",
+    "model": "codex-local",
+    "custom_prompt": null,
+    "enable_human_tracking": false,
+    "files_to_cleanup": [
+      "/tmp/source.mp4",
+      "/tmp/vid_123_auto_subtitle.srt"
+    ],
+    "subtitle_generated_locally": true,
+    "subtitle_generation_model": "small",
+    "original_subtitles": [
+      {
+        "start_time": 0.0,
+        "end_time": 1.0,
+        "text": "hello"
+      }
+    ]
+  }
+}

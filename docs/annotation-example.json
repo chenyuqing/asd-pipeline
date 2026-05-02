@@ -1,0 +1,16 @@
+{
+  "track_intervals": {
+    "track_0001": [
+      {
+        "start_s": 0.5,
+        "end_s": 1.4
+      }
+    ],
+    "track_0002": [
+      {
+        "start_s": 1.4,
+        "end_s": 2.2
+      }
+    ]
+  }
+}

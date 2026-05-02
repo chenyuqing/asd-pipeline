@@ -1,0 +1,131 @@
+{
+  "notes": "Machine-generated draft based on outputs/run_hybrid_80_100 predictions. Review against the source clip and overlay before using for evaluation.",
+  "source_run_dir": "outputs/run_hybrid_80_100",
+  "source_video": "outputs/01_80s_to_100s.mp4",
+  "source_overlay": "outputs/run_hybrid_80_100/validation_overlay.mp4",
+  "time_reference": "All timestamps are local to the 20-second clip, from 0.0 to 20.0 seconds.",
+  "relevant_tracks": {
+    "track_0001": {
+      "observed_start_s": 0.0,
+      "observed_end_s": 2.753
+    },
+    "track_0002": {
+      "observed_start_s": 0.0,
+      "observed_end_s": 6.757
+    },
+    "track_0003": {
+      "observed_start_s": 6.757,
+      "observed_end_s": 19.895
+    },
+    "track_0004": {
+      "observed_start_s": 6.882,
+      "observed_end_s": 19.895
+    }
+  },
+  "track_intervals": {
+    "track_0001": [
+      {
+        "start_s": 0.125,
+        "end_s": 0.876
+      },
+      {
+        "start_s": 1.251,
+        "end_s": 1.752
+      },
+      {
+        "start_s": 2.127,
+        "end_s": 2.753
+      }
+    ],
+    "track_0002": [
+      {
+        "start_s": 1.001,
+        "end_s": 1.126
+      },
+      {
+        "start_s": 1.877,
+        "end_s": 2.002
+      },
+      {
+        "start_s": 3.003,
+        "end_s": 3.378
+      },
+      {
+        "start_s": 5.506,
+        "end_s": 5.756
+      },
+      {
+        "start_s": 6.256,
+        "end_s": 6.757
+      }
+    ],
+    "track_0003": [
+      {
+        "start_s": 7.382,
+        "end_s": 8.008
+      },
+      {
+        "start_s": 8.884,
+        "end_s": 9.76
+      },
+      {
+        "start_s": 10.51,
+        "end_s": 10.886
+      },
+      {
+        "start_s": 11.386,
+        "end_s": 11.512
+      },
+      {
+        "start_s": 11.887,
+        "end_s": 14.89
+      },
+      {
+        "start_s": 15.891,
+        "end_s": 16.391
+      },
+      {
+        "start_s": 18.644,
+        "end_s": 18.894
+      },
+      {
+        "start_s": 19.394,
+        "end_s": 19.645
+      }
+    ],
+    "track_0004": [
+      {
+        "start_s": 7.132,
+        "end_s": 7.257
+      },
+      {
+        "start_s": 10.01,
+        "end_s": 10.385
+      },
+      {
+        "start_s": 11.136,
+        "end_s": 11.261
+      },
+      {
+        "start_s": 13.639,
+        "end_s": 13.889
+      },
+      {
+        "start_s": 14.765,
+        "end_s": 15.39
+      },
+      {
+        "start_s": 16.516,
+        "end_s": 16.642
+      },
+      {
+        "start_s": 17.392,
+        "end_s": 18.268
+      },
+      {
+        "start_s": 18.769,
+        "end_s": 19.144
+      }
+    ]
+  }
+}

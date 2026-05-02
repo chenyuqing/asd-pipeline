@@ -1,0 +1,7 @@
+#!/bin/zsh
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT_DIR"
+
+PYTHONPATH=src "$ROOT_DIR/.venv311/bin/python" -m asd_pipeline.cli "$@"

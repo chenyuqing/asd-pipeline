@@ -1,0 +1,37 @@
+{
+  "notes": "Template for the hybrid run only. Track IDs are specific to outputs/run_hybrid_60_120 and will not transfer to other runs.",
+  "source_run_dir": "outputs/run_hybrid_60_120",
+  "source_video": "outputs/01_60s_to_120s.mp4",
+  "recommended_segment_clip_relative": {
+    "start_s": 20.0,
+    "end_s": 40.0
+  },
+  "recommended_segment_original_video_relative": {
+    "start_s": 80.0,
+    "end_s": 100.0
+  },
+  "relevant_tracks": {
+    "track_0053": {
+      "observed_start_s": 20.02,
+      "observed_end_s": 22.77
+    },
+    "track_0054": {
+      "observed_start_s": 20.02,
+      "observed_end_s": 26.78
+    },
+    "track_0055": {
+      "observed_start_s": 26.78,
+      "observed_end_s": 39.91
+    },
+    "track_0056": {
+      "observed_start_s": 26.9,
+      "observed_end_s": 39.91
+    }
+  },
+  "track_intervals": {
+    "track_0053": [],
+    "track_0054": [],
+    "track_0055": [],
+    "track_0056": []
+  }
+}
