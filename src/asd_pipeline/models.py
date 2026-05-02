@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 GrayImage = Sequence[Sequence[int]]
@@ -188,3 +189,72 @@ class RunArtifacts:
     frame_scores: List[FrameScore]
     predictions: List[Prediction]
     metrics: Optional[Dict[str, Any]] = None
+
+
+@dataclass(frozen=True)
+class ArtifactPaths:
+    output_dir: Path
+    validation_overlay: Optional[Path] = None
+    playable_overlay: Optional[Path] = None
+    raw_output_dir: Optional[Path] = None
+    pyavi_dir: Optional[Path] = None
+    pyframes_dir: Optional[Path] = None
+    pywork_dir: Optional[Path] = None
+    raw_track_pickle: Optional[Path] = None
+    raw_score_pickle: Optional[Path] = None
+
+    def to_dict(self) -> Dict[str, Optional[str]]:
+        return {
+            "output_dir": str(self.output_dir),
+            "validation_overlay": str(self.validation_overlay) if self.validation_overlay else None,
+            "playable_overlay": str(self.playable_overlay) if self.playable_overlay else None,
+            "raw_output_dir": str(self.raw_output_dir) if self.raw_output_dir else None,
+            "pyavi_dir": str(self.pyavi_dir) if self.pyavi_dir else None,
+            "pyframes_dir": str(self.pyframes_dir) if self.pyframes_dir else None,
+            "pywork_dir": str(self.pywork_dir) if self.pywork_dir else None,
+            "raw_track_pickle": str(self.raw_track_pickle) if self.raw_track_pickle else None,
+            "raw_score_pickle": str(self.raw_score_pickle) if self.raw_score_pickle else None,
+        }
+
+
+@dataclass
+class ActiveSpeakerResult:
+    backend: str
+    config: Dict[str, Any]
+    runtime: Dict[str, Any]
+    timeline: List[FrameStamp]
+    tracks: List[Track]
+    frame_scores: List[FrameScore]
+    predictions: List[Prediction]
+    metrics: Optional[Dict[str, Any]] = None
+    artifacts: Optional[ArtifactPaths] = None
+
+    @property
+    def predicted_active_frames(self) -> int:
+        return sum(1 for prediction in self.predictions if prediction.active_track_id is not None)
+
+    def to_run_artifacts(self) -> RunArtifacts:
+        config_payload = dict(self.config)
+        if self.runtime:
+            config_payload["runtime"] = dict(self.runtime)
+        return RunArtifacts(
+            config=config_payload,
+            timeline=list(self.timeline),
+            tracks=list(self.tracks),
+            frame_scores=list(self.frame_scores),
+            predictions=list(self.predictions),
+            metrics=self.metrics,
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "backend": self.backend,
+            "config": dict(self.config),
+            "runtime": dict(self.runtime),
+            "timeline": [stamp.to_dict() for stamp in self.timeline],
+            "tracks": [track.to_dict() for track in self.tracks],
+            "frame_scores": [frame_score.to_dict() for frame_score in self.frame_scores],
+            "predictions": [prediction.to_dict() for prediction in self.predictions],
+            "metrics": self.metrics,
+            "artifacts": self.artifacts.to_dict() if self.artifacts else None,
+        }

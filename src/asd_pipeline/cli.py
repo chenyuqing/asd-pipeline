@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from .lrasd_runtime import run_lrasd_video
+from .api import run_active_speaker_detection
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -61,7 +61,7 @@ def main(argv: Optional[list] = None) -> int:
         parser.print_help()
         return 0
 
-    artifacts = run_lrasd_video(
+    result = run_active_speaker_detection(
         video_path=Path(args.video),
         output_dir=Path(args.output_dir),
         annotations_path=Path(args.annotations) if args.annotations else None,
@@ -72,12 +72,11 @@ def main(argv: Optional[list] = None) -> int:
         detector_backend=args.detector_backend,
     )
     summary = {
-        "tracks": len(artifacts.tracks),
-        "frames": len(artifacts.timeline),
-        "predicted_active_frames": sum(
-            1 for prediction in artifacts.predictions if prediction.active_track_id is not None
-        ),
-        "metrics": artifacts.metrics,
+        "backend": result.backend,
+        "tracks": len(result.tracks),
+        "frames": len(result.timeline),
+        "predicted_active_frames": result.predicted_active_frames,
+        "metrics": result.metrics,
     }
     print(json.dumps(summary, indent=2))
     return 0

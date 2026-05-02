@@ -2,7 +2,7 @@
 
 Lightweight active-speaker-detection validation pipeline for local runs on Apple Silicon Macs.
 
-This repository is intentionally scoped as a **validation prototype**, not a production ASD stack. The current mainline path uses a vendored and locally adapted `LR-ASD` baseline for inference on Apple Silicon Macs.
+This repository is intentionally scoped as a **validation prototype**, not a production ASD stack. The current public mainline path uses a vendored and locally adapted `LR-ASD` baseline for inference on Apple Silicon Macs.
 
 The design rationale and tradeoffs are documented in [docs/architecture.md](docs/architecture.md).
 Current ASD research conclusions, machine constraints, and the LR-ASD integration decision are documented in [docs/asd-research-report.md](docs/asd-research-report.md).
@@ -12,7 +12,8 @@ Current ASD research conclusions, machine constraints, and the LR-ASD integratio
 The repo now contains:
 
 - a Python package under `src/asd_pipeline`
-- a CLI entry point for running the integrated `LR-ASD` baseline on a video
+- a public Python API for running the integrated `LR-ASD` baseline on a video
+- a CLI entry point layered on top of the public API
 - JSON artifact export for tracks, frame scores, predictions, and metrics
 - stdlib `unittest` coverage for the pure logic core
 - a vendored `LR-ASD` implementation under `third_party/LR-ASD`
@@ -55,9 +56,27 @@ If `ffmpeg` is missing on macOS:
 brew install ffmpeg
 ```
 
+If macOS blocks `torch`, `numpy`, or other binary extensions inside `.venv311` with
+`library load disallowed by system policy`, clear quarantine attributes first:
+
+```bash
+./scripts/fix_macos_site_packages_quarantine.sh
+```
+
 ## Usage
 
-Run the integrated `LR-ASD` baseline on a local video:
+Run the integrated `LR-ASD` baseline on a local video from Python:
+
+```python
+from asd_pipeline import run_active_speaker_detection
+
+result = run_active_speaker_detection(
+    "input.mp4",
+    output_dir="outputs/run-001",
+)
+```
+
+Run the CLI wrapper:
 
 ```bash
 python3 -m asd_pipeline.cli input.mp4 -o outputs/run-001
@@ -67,6 +86,19 @@ If you want to force a specific backend for the vendored `LR-ASD` subprocess, se
 
 ```bash
 ASD_LRASD_DEVICE=mps ./run-asd input.mp4 -o outputs/run-001
+```
+
+On Apple Silicon, `mps` is the recommended local setting when it is available.
+If `ASD_LRASD_DEVICE` is unset, the wrapper now leaves device selection on `auto`
+so the vendored `LR-ASD` code can choose `mps` by default.
+
+Example test run for a 1-minute window:
+
+```bash
+ASD_LRASD_DEVICE=mps ./run-asd 01.mp4 \
+  -o outputs/01_10m_to_11m \
+  --start 600 \
+  --duration 60
 ```
 
 Run with an annotation file for scoring:
@@ -122,6 +154,20 @@ CLI smoke test:
 PYTHONPATH=src python3 -m asd_pipeline.cli --help
 ```
 
+## macOS Notes
+
+- The repository currently expects the heavier local runtime to live in `.venv311`.
+- If binary wheels were copied from another machine or downloaded through AirDrop, browser, or chat tools, macOS may attach quarantine metadata and block `torch` / `numpy` / `cv2` from loading.
+- The helper script `scripts/fix_macos_site_packages_quarantine.sh` is the first repair step before reinstalling the environment.
+
+## Performance Notes
+
+- `LR-ASD` is still a heavy offline pipeline. A 60-second clip is not expected to feel instant.
+- The expensive stages are frame extraction, scene detection, S3FD face detection, face tracking, per-track crop generation, and ASD scoring.
+- If a run is unexpectedly slow on Apple Silicon, check whether `ASD_LRASD_DEVICE` was pinned to `cpu`.
+- The largest avoidable slowdown in this repository was the old wrapper behavior that forced Apple Silicon runs to `cpu`; that behavior has now been removed.
+- `S3FD` detection is also expensive. The current defaults prefer accuracy over throughput.
+
 ## Scope Limits
 
 The current integrated path is best suited to:
@@ -141,6 +187,6 @@ Expected failure modes still include:
 
 ## Current Direction
 
-The old heuristic ASD core remains in the repository as a reference prototype, but it is no longer the main direction. A track-level UniTalk-ASD evaluation on a `5k` subset reached only about `0.32` F1, and additional inference-only heuristic scoring changes did not improve it.
+The old heuristic ASD core remains in the repository as a legacy reference prototype, but it is no longer the public mainline. A track-level UniTalk-ASD evaluation on a `5k` subset reached only about `0.32` F1, and additional inference-only heuristic scoring changes did not improve it.
 
 `LR-ASD` has already been validated on local clips on the target `8 GB` Apple Silicon machine and is now the intended mainline ASD path. The next engineering step is to formalize LR-ASD as a first-class repository entrypoint and normalize its outputs into the repository's artifact format. The rationale is recorded in [docs/asd-research-report.md](docs/asd-research-report.md).
