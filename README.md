@@ -1,34 +1,50 @@
 # asd-pipeline
 
-Lightweight active-speaker-detection validation pipeline for local runs on Apple Silicon Macs.
+默认文档语言：中文。English summary is provided below.
 
-This repository is intentionally scoped as a **validation prototype**, not a production ASD stack. The current public mainline path uses a vendored and locally adapted `LR-ASD` baseline for inference on Apple Silicon Macs.
+`asd-pipeline` 是一个面向本地验证的 Active Speaker Detection 仓库，当前主线基于 vendored 并本地适配的 `LR-ASD`。它的目标不是直接提供生产级服务，而是把“谁在说话”这条能力线整理成一个可复用、可恢复、可测试的基础能力。
 
-The design rationale and tradeoffs are documented in [docs/architecture.md](docs/architecture.md).
-Current ASD research conclusions, machine constraints, and the LR-ASD integration decision are documented in [docs/asd-research-report.md](docs/asd-research-report.md).
+架构取舍见 [docs/architecture.md](docs/architecture.md)，研究结论见 [docs/asd-research-report.md](docs/asd-research-report.md)。
 
-## What Exists
+## v0.2.0 改进点
 
-The repo now contains:
+这一版的重点不是更换算法，而是把 `LR-ASD` 从“一次性 CLI 运行”升级为“基础能力入口”。
 
-- a Python package under `src/asd_pipeline`
-- a public Python API for running the integrated `LR-ASD` baseline on a video
-- a CLI entry point layered on top of the public API
-- JSON artifact export for tracks, frame scores, predictions, and metrics
-- stdlib `unittest` coverage for the pure logic core
-- a vendored `LR-ASD` implementation under `third_party/LR-ASD`
+- 新增公共 Python API：`run_active_speaker_detection(...)`
+- 新增阶段式 API：`run_active_speaker_detection_pipeline(...)`
+- CLI 支持按阶段运行、断点恢复、工件复用
+- 引入显式阶段：
+  - `extract_video`
+  - `extract_audio`
+  - `extract_frames`
+  - `detect_scenes`
+  - `detect_faces`
+  - `track_faces`
+  - `crop_tracks`
+  - `score_asd`
+  - `render_overlay`
+- 新增中间工件 `raw_tracks.pckl`，把 `track_faces` 和 `crop_tracks` 解耦
+- LR-ASD 输出统一转换为结构化 JSON 工件
+- Apple Silicon 包装层默认不再强制 `cpu`，允许底层自动选择 `mps`
+- 新增阶段跳过、强制重跑、阶段恢复测试
 
-## Requirements
+## 仓库里现在有什么
+
+- `src/asd_pipeline`：主 Python 包
+- `third_party/LR-ASD`：vendored LR-ASD 实现
+- `run-asd`：本地运行入口
+- `tests/`：`unittest` 测试集
+- `tasks/todo.md`：事项与收益记录
+- `tasks/lessons.md`：教训与经验记录
+
+## 环境要求
 
 - Python `3.9+`
-- `ffmpeg` on `PATH`
-- OpenCV only if you want to run the video pipeline
+- `ffmpeg` 在 `PATH` 中可用
+- 建议在 Apple Silicon 上运行
+- 如果要跑视频主线，需要安装视频依赖和 PyTorch 相关环境
 
-The current environment used for validation had `ffmpeg` installed, but not `cv2`, `numpy`, or `pytest`. The project therefore keeps the core logic stdlib-first and uses `unittest`.
-
-## Setup
-
-Base package:
+基础安装：
 
 ```bash
 python3 -m venv .venv
@@ -36,36 +52,33 @@ source .venv/bin/activate
 pip install -e .
 ```
 
-If you only need a quick local run and do not want to install the package into the environment, the CLI also works directly from source:
-
-```bash
-PYTHONPATH=src python3 -m asd_pipeline.cli input.mp4 -o outputs/run-001
-```
-
-Video runtime support:
+视频运行依赖：
 
 ```bash
 pip install -e '.[video]'
 ```
 
-The optional `video` extra installs headless OpenCV, which is still useful for local tooling and rendering helpers. The integrated `LR-ASD` path also depends on PyTorch and several extra packages already installed in the current `.venv311` environment.
+如果只想直接从源码运行 CLI，也可以不安装包：
 
-If `ffmpeg` is missing on macOS:
+```bash
+PYTHONPATH=src python3 -m asd_pipeline.cli input.mp4 -o outputs/run-001
+```
+
+macOS 如果缺少 `ffmpeg`：
 
 ```bash
 brew install ffmpeg
 ```
 
-If macOS blocks `torch`, `numpy`, or other binary extensions inside `.venv311` with
-`library load disallowed by system policy`, clear quarantine attributes first:
+如果 macOS 阻止 `.venv311` 里的 `torch`、`numpy` 或其他二进制扩展加载，优先清理 quarantine：
 
 ```bash
 ./scripts/fix_macos_site_packages_quarantine.sh
 ```
 
-## Usage
+## Python 用法
 
-Run the integrated `LR-ASD` baseline on a local video from Python:
+整跑主线：
 
 ```python
 from asd_pipeline import run_active_speaker_detection
@@ -76,23 +89,47 @@ result = run_active_speaker_detection(
 )
 ```
 
-Run the CLI wrapper:
+按阶段运行：
+
+```python
+from asd_pipeline import run_active_speaker_detection_pipeline
+
+pipeline_result = run_active_speaker_detection_pipeline(
+    "input.mp4",
+    output_dir="outputs/run-001",
+    to_stage="detect_faces",
+)
+```
+
+从中间阶段恢复：
+
+```python
+from asd_pipeline import run_active_speaker_detection_pipeline
+
+pipeline_result = run_active_speaker_detection_pipeline(
+    "input.mp4",
+    output_dir="outputs/run-001",
+    from_stage="track_faces",
+    to_stage="render_overlay",
+    reuse_existing_artifacts=True,
+)
+```
+
+## CLI 用法
+
+普通整跑：
 
 ```bash
 python3 -m asd_pipeline.cli input.mp4 -o outputs/run-001
 ```
 
-If you want to force a specific backend for the vendored `LR-ASD` subprocess, set `ASD_LRASD_DEVICE` before running:
+推荐的 Apple Silicon 本地运行方式：
 
 ```bash
 ASD_LRASD_DEVICE=mps ./run-asd input.mp4 -o outputs/run-001
 ```
 
-On Apple Silicon, `mps` is the recommended local setting when it is available.
-If `ASD_LRASD_DEVICE` is unset, the wrapper now leaves device selection on `auto`
-so the vendored `LR-ASD` code can choose `mps` by default.
-
-Example test run for a 1-minute window:
+窗口测试示例：
 
 ```bash
 ASD_LRASD_DEVICE=mps ./run-asd 01.mp4 \
@@ -101,7 +138,40 @@ ASD_LRASD_DEVICE=mps ./run-asd 01.mp4 \
   --duration 60
 ```
 
-Run with an annotation file for scoring:
+先跑到 `detect_faces`：
+
+```bash
+ASD_LRASD_DEVICE=mps ./run-asd 01.mp4 \
+  -o outputs/staged_01_10m_to_11m \
+  --start 600 \
+  --duration 60 \
+  --to-stage detect_faces
+```
+
+再从 `track_faces` 恢复到最终输出：
+
+```bash
+ASD_LRASD_DEVICE=mps ./run-asd 01.mp4 \
+  -o outputs/staged_01_10m_to_11m \
+  --start 600 \
+  --duration 60 \
+  --from-stage track_faces \
+  --to-stage render_overlay \
+  --reuse-existing-artifacts
+```
+
+强制重跑某个阶段：
+
+```bash
+ASD_LRASD_DEVICE=mps ./run-asd input.mp4 \
+  -o outputs/run-001 \
+  --from-stage score_asd \
+  --to-stage render_overlay \
+  --reuse-existing-artifacts \
+  --force-rerun-stage score_asd
+```
+
+带标注打分：
 
 ```bash
 python3 -m asd_pipeline.cli input.mp4 \
@@ -109,9 +179,23 @@ python3 -m asd_pipeline.cli input.mp4 \
   --annotations docs/annotation-example.json
 ```
 
-## Annotation Format
+## 输出工件
 
-Annotations are keyed by the run-specific `track_id` values produced by the pipeline.
+每次运行会输出结构化结果，主契约是 JSON，overlay 和 pickle 属于附属工件。
+
+- `config.json`：运行参数
+- `tracks.json`：轨迹及逐观测分数
+- `frame_scores.json`：逐帧候选分数
+- `predictions.json`：逐帧说话人预测
+- `metrics.json`：只有提供标注时才会生成
+- `validation_overlay.mp4`：可播放 overlay 视频
+- `pywork/raw_tracks.pckl`：`track_faces` 阶段中间工件
+- `pywork/tracks.pckl`：裁切后轨迹工件
+- `pywork/scores.pckl`：ASD 打分工件
+
+## 标注格式
+
+标注按运行时生成的 `track_id` 组织：
 
 ```json
 {
@@ -127,66 +211,75 @@ Annotations are keyed by the run-specific `track_id` values produced by the pipe
 }
 ```
 
-The scoring path assumes at most one active speaker per frame. Overlapping intervals are not resolved specially.
+当前打分路径默认每帧至多一个 active speaker，不对重叠区间做特殊处理。
 
-## Output Artifacts
+## 测试
 
-Each video run writes:
-
-- `config.json`: parameters used for the run
-- `tracks.json`: track metadata and per-observation scores
-- `frame_scores.json`: candidate scores per sampled frame
-- `predictions.json`: final frame-level active speaker predictions
-- `validation_overlay.mp4`: playable overlay video generated by LR-ASD
-- `metrics.json`: present only when annotations are supplied
-
-## Tests
-
-Run the repository tests locally:
+运行测试：
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-CLI smoke test:
+CLI smoke test：
 
 ```bash
 PYTHONPATH=src python3 -m asd_pipeline.cli --help
 ```
 
-## macOS Notes
+## 性能说明
 
-- The repository currently expects the heavier local runtime to live in `.venv311`.
-- If binary wheels were copied from another machine or downloaded through AirDrop, browser, or chat tools, macOS may attach quarantine metadata and block `torch` / `numpy` / `cv2` from loading.
-- The helper script `scripts/fix_macos_site_packages_quarantine.sh` is the first repair step before reinstalling the environment.
+- `LR-ASD` 仍然是重型离线流程，60 秒视频不会“秒出结果”
+- 主要耗时阶段是：
+  - 抽帧
+  - 场景切分
+  - S3FD 人脸检测
+  - 人脸跟踪
+  - 逐 track crop 生成
+  - ASD 打分
+- 当前阶段式 pipeline 的价值主要在恢复和重试，不在首次整跑加速
 
-## Performance Notes
+已验证的收益：
 
-- `LR-ASD` is still a heavy offline pipeline. A 60-second clip is not expected to feel instant.
-- The expensive stages are frame extraction, scene detection, S3FD face detection, face tracking, per-track crop generation, and ASD scoring.
-- If a run is unexpectedly slow on Apple Silicon, check whether `ASD_LRASD_DEVICE` was pinned to `cpu`.
-- The largest avoidable slowdown in this repository was the old wrapper behavior that forced Apple Silicon runs to `cpu`; that behavior has now been removed.
-- `S3FD` detection is also expensive. The current defaults prefer accuracy over throughput.
+- 首跑整跑收益接近 `0%`
+- 从 `detect_faces` 检查点恢复到 `render_overlay`，相对整跑节省约 `69%`
+- 在已有完整工件上重复运行恢复命令，相对整跑节省约 `98.2%`
 
-## Scope Limits
+## 当前限制
 
-The current integrated path is best suited to:
+当前主线更适合：
 
-- single-scene or lightly edited conversational footage
-- one to several visible faces
-- moderate head motion
-- moderate background noise
+- 单场景或轻剪辑对话视频
+- 可见人脸数量不太多的片段
+- 中等头部运动
+- 中等背景噪声
 
-Expected failure modes still include:
+常见失败模式仍包括：
 
-- profile faces or heavy occlusion
-- fast cuts and strong camera motion
-- tiny faces
-- off-screen speakers
-- overlapping speech
+- 侧脸或严重遮挡
+- 高频切镜
+- 小人脸
+- 说话人不在画面中
+- 重叠说话
 
-## Current Direction
+## English Summary
 
-The old heuristic ASD core remains in the repository as a legacy reference prototype, but it is no longer the public mainline. A track-level UniTalk-ASD evaluation on a `5k` subset reached only about `0.32` F1, and additional inference-only heuristic scoring changes did not improve it.
+`asd-pipeline` is a local validation repository for Active Speaker Detection. The current mainline uses a vendored and locally adapted `LR-ASD` baseline. As of `v0.2.0`, the main improvement is not a new model but a first-class staged runtime:
 
-`LR-ASD` has already been validated on local clips on the target `8 GB` Apple Silicon machine and is now the intended mainline ASD path. The next engineering step is to formalize LR-ASD as a first-class repository entrypoint and normalize its outputs into the repository's artifact format. The rationale is recorded in [docs/asd-research-report.md](docs/asd-research-report.md).
+- public Python API for full runs
+- staged pipeline API for resume/reuse
+- CLI support for `from_stage`, `to_stage`, artifact reuse, and forced reruns
+- normalized JSON artifacts
+- `raw_tracks.pckl` added as an explicit intermediate artifact
+
+Recommended Apple Silicon run:
+
+```bash
+ASD_LRASD_DEVICE=mps ./run-asd input.mp4 -o outputs/run-001
+```
+
+Run tests:
+
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+```
