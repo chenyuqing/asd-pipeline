@@ -4,12 +4,19 @@ import os
 import pickle
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 from .config import PrototypeConfig
 from .exceptions import ASDArtifactParseError, ASDBackendExecutionError, ASDDependencyError
+from .lrasd_pipeline import (
+    LRASDPipelineResult,
+    LRASDStage,
+    build_pipeline_context,
+    collect_artifact_paths,
+    require_stage_outputs,
+    run_lrasd_pipeline,
+)
 from .metrics import evaluate_predictions, load_annotations
 from .models import (
     ActiveSpeakerResult,
@@ -40,40 +47,27 @@ def run_lrasd_backend(
 ) -> ActiveSpeakerResult:
     """运行 vendored LR-ASD，并组装为公共结果对象。"""
 
-    output_dir = output_dir.resolve()
-    output_dir.parent.mkdir(parents=True, exist_ok=True)
-
-    # 第三方脚本按“目录名 + 同目录视频文件”的约定找输入，这里先做软链接 staging。
-    staged_input_path = _stage_input_video(video_path=video_path, output_dir=output_dir)
-
-    try:
-        _run_lrasd_demo(
-            video_name=output_dir.name,
-            video_folder=output_dir.parent,
+    pipeline_result = run_lrasd_pipeline_backend(
+        video_path=video_path,
+        output_dir=output_dir,
+        annotations_path=annotations_path,
+        start_s=start_s,
+        duration_s=duration_s,
+        face_det_scale=face_det_scale,
+        face_det_stride=face_det_stride,
+        detector_backend=detector_backend,
+        from_stage=None,
+        to_stage=LRASDStage.RENDER_OVERLAY.value,
+        reuse_existing_artifacts=False,
+        force_rerun_stages=None,
+    )
+    if pipeline_result.result is None:
+        raise ASDArtifactParseError(
+            "LR-ASD pipeline completed without producing a structured result",
+            backend=BACKEND_NAME,
             output_dir=output_dir,
-            start_s=start_s,
-            duration_s=duration_s,
-            face_det_scale=face_det_scale,
-            face_det_stride=face_det_stride,
-            detector_backend=detector_backend,
         )
-        playable_overlay = _ensure_playable_mp4(output_dir)
-        result = _convert_lrasd_outputs(
-            output_dir,
-            start_s=start_s,
-            duration_s=duration_s,
-            face_det_scale=face_det_scale,
-            face_det_stride=face_det_stride,
-            detector_backend=detector_backend,
-        )
-        if annotations_path is not None:
-            annotations = load_annotations(annotations_path)
-            result.metrics = evaluate_predictions(result.predictions, annotations)
-        result.artifacts = _collect_artifact_paths(output_dir, playable_overlay=playable_overlay)
-        write_artifacts(output_dir, result.to_run_artifacts())
-        return result
-    finally:
-        staged_input_path.unlink(missing_ok=True)
+    return pipeline_result.result
 
 
 def run_lrasd_video(
@@ -103,91 +97,64 @@ def run_lrasd_video(
     return result.to_run_artifacts()
 
 
-def _stage_input_video(video_path: Path, output_dir: Path) -> Path:
-    """把输入视频软链接到 LR-ASD 期望的命名位置。"""
-
-    staged_input_path = output_dir.with_suffix(video_path.suffix or ".mp4")
-    if staged_input_path.exists() or staged_input_path.is_symlink():
-        staged_input_path.unlink()
-    staged_input_path.symlink_to(video_path.resolve())
-    return staged_input_path
-
-
-def _run_lrasd_demo(
-    video_name: str,
-    video_folder: Path,
+def run_lrasd_pipeline_backend(
+    video_path: Path,
     output_dir: Path,
+    annotations_path: Optional[Path] = None,
     start_s: float = 0.0,
     duration_s: float = 0.0,
     face_det_scale: Optional[float] = None,
     face_det_stride: Optional[int] = None,
     detector_backend: Optional[str] = None,
-) -> None:
-    """调用 vendored Columbia_test.py 执行真正的 LR-ASD 推理。"""
+    from_stage: Optional[str] = None,
+    to_stage: Optional[str] = None,
+    reuse_existing_artifacts: bool = True,
+    force_rerun_stages: Optional[Sequence[str]] = None,
+) -> LRASDPipelineResult:
+    """运行阶段式 LR-ASD pipeline，并在可用时组装结构化结果。"""
 
-    script_path = _third_party_root() / "Columbia_test.py"
-    requested_device = os.environ.get("ASD_LRASD_DEVICE")
-    resolved_face_det_scale = (
-        face_det_scale if face_det_scale is not None
-        else float(os.environ.get("ASD_LRASD_FACEDET_SCALE", "0.25"))
+    output_dir = output_dir.resolve()
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    pipeline_result = run_lrasd_pipeline(
+        video_path=video_path,
+        output_dir=output_dir,
+        annotations_path=annotations_path,
+        start_s=start_s,
+        duration_s=duration_s,
+        face_det_scale=face_det_scale,
+        face_det_stride=face_det_stride,
+        detector_backend=detector_backend,
+        from_stage=from_stage,
+        to_stage=to_stage,
+        reuse_existing_artifacts=reuse_existing_artifacts,
+        force_rerun_stages=force_rerun_stages,
     )
-    resolved_face_det_stride = (
-        face_det_stride if face_det_stride is not None
-        else int(os.environ.get("ASD_LRASD_FACEDET_STRIDE", "3"))
+    context = build_pipeline_context(
+        video_path=video_path,
+        output_dir=output_dir,
+        start_s=start_s,
+        duration_s=duration_s,
+        face_det_scale=face_det_scale,
+        face_det_stride=face_det_stride,
+        detector_backend=detector_backend,
+        annotations_path=annotations_path,
     )
-    resolved_detector_backend = (
-        detector_backend if detector_backend is not None
-        else os.environ.get("ASD_LRASD_DETECTOR_BACKEND", "s3fd")
-    )
-    command = [
-        sys.executable,
-        str(script_path),
-        "--detectorBackend",
-        resolved_detector_backend,
-        "--faceDetStride",
-        str(resolved_face_det_stride),
-        "--facedetScale",
-        format(resolved_face_det_scale, ".3f"),
-        "--videoName",
-        video_name,
-        "--videoFolder",
-        str(video_folder),
-    ]
-    if start_s > 0:
-        command.extend(["--start", format(start_s, ".3f")])
-    if duration_s > 0:
-        command.extend(["--duration", format(duration_s, ".3f")])
-    if requested_device:
-        if requested_device == "mps":
-            command[2:2] = [
-                "--device",
-                "cpu",
-                "--detectorDevice",
-                "cpu",
-                "--asdDevice",
-                "mps",
-            ]
-        else:
-            command[2:2] = ["--device", requested_device]
-
-    # 保留 stdout/stderr，便于上层记录失败证据和排查环境问题。
-    completed = subprocess.run(
-        command,
-        cwd=str(_third_party_root()),
-        check=False,
-        text=True,
-        capture_output=True,
-    )
-    if completed.returncode != 0:
-        raise ASDBackendExecutionError(
-            completed.stderr.strip() or completed.stdout.strip() or "LR-ASD demo failed",
-            backend=BACKEND_NAME,
+    pipeline_result.artifacts = collect_artifact_paths(context)
+    result = None
+    if _stage_reached(to_stage, LRASDStage.SCORE_ASD):
+        result = _build_public_result(
             output_dir=output_dir,
-            command=command,
-            returncode=completed.returncode,
-            stdout=completed.stdout.strip() or None,
-            stderr=completed.stderr.strip() or None,
+            annotations_path=annotations_path,
+            start_s=start_s,
+            duration_s=duration_s,
+            face_det_scale=face_det_scale,
+            face_det_stride=face_det_stride,
+            detector_backend=detector_backend,
+            include_overlay=_stage_reached(to_stage, LRASDStage.RENDER_OVERLAY),
         )
+        pipeline_result.artifacts = result.artifacts or pipeline_result.artifacts
+        pipeline_result.result = result
+    return pipeline_result
 
 
 def _ensure_playable_mp4(output_dir: Path) -> Path:
@@ -245,6 +212,51 @@ def _ensure_playable_mp4(output_dir: Path) -> Path:
     validation_overlay = output_dir / "validation_overlay.mp4"
     shutil.copy2(mp4_path, validation_overlay)
     return mp4_path
+
+
+def _build_public_result(
+    *,
+    output_dir: Path,
+    annotations_path: Optional[Path],
+    start_s: float,
+    duration_s: float,
+    face_det_scale: Optional[float],
+    face_det_stride: Optional[int],
+    detector_backend: Optional[str],
+    include_overlay: bool,
+) -> ActiveSpeakerResult:
+    """基于已存在的阶段工件组装公共结果。"""
+
+    context = build_pipeline_context(
+        video_path=output_dir.with_suffix(".mp4"),
+        output_dir=output_dir,
+        start_s=start_s,
+        duration_s=duration_s,
+        face_det_scale=face_det_scale,
+        face_det_stride=face_det_stride,
+        detector_backend=detector_backend,
+        annotations_path=annotations_path,
+    )
+    if include_overlay:
+        require_stage_outputs(context, [LRASDStage.RENDER_OVERLAY])
+        playable_overlay = _ensure_playable_mp4(output_dir)
+    else:
+        require_stage_outputs(context, [LRASDStage.SCORE_ASD])
+        playable_overlay = None
+    result = _convert_lrasd_outputs(
+        output_dir,
+        start_s=start_s,
+        duration_s=duration_s,
+        face_det_scale=face_det_scale,
+        face_det_stride=face_det_stride,
+        detector_backend=detector_backend,
+    )
+    if annotations_path is not None:
+        annotations = load_annotations(annotations_path)
+        result.metrics = evaluate_predictions(result.predictions, annotations)
+    result.artifacts = _collect_artifact_paths(output_dir, playable_overlay=playable_overlay)
+    write_artifacts(output_dir, result.to_run_artifacts())
+    return result
 
 
 def _convert_lrasd_outputs(
@@ -423,7 +435,7 @@ def _build_runtime_metadata(
     }
 
 
-def _collect_artifact_paths(output_dir: Path, playable_overlay: Path) -> ArtifactPaths:
+def _collect_artifact_paths(output_dir: Path, playable_overlay: Optional[Path]) -> ArtifactPaths:
     """汇总本次运行生成的关键工件路径。"""
 
     pyavi_dir = output_dir / "pyavi"
@@ -433,11 +445,12 @@ def _collect_artifact_paths(output_dir: Path, playable_overlay: Path) -> Artifac
     return ArtifactPaths(
         output_dir=output_dir,
         validation_overlay=validation_overlay if validation_overlay.exists() else None,
-        playable_overlay=playable_overlay if playable_overlay.exists() else None,
+        playable_overlay=playable_overlay if playable_overlay is not None and playable_overlay.exists() else None,
         raw_output_dir=output_dir,
         pyavi_dir=pyavi_dir if pyavi_dir.exists() else None,
         pyframes_dir=pyframes_dir if pyframes_dir.exists() else None,
         pywork_dir=pywork_dir if pywork_dir.exists() else None,
+        raw_raw_track_pickle=(pywork_dir / "raw_tracks.pckl") if (pywork_dir / "raw_tracks.pckl").exists() else None,
         raw_track_pickle=(pywork_dir / "tracks.pckl") if (pywork_dir / "tracks.pckl").exists() else None,
         raw_score_pickle=(pywork_dir / "scores.pckl") if (pywork_dir / "scores.pckl").exists() else None,
     )
@@ -455,10 +468,14 @@ def _require_path(path: Path, *, output_dir: Path, kind: str = "file") -> Path:
     )
 
 
-def _third_party_root() -> Path:
-    """返回 vendored LR-ASD 根目录。"""
+def _stage_reached(to_stage: Optional[str], target_stage: LRASDStage) -> bool:
+    """判断本次运行是否覆盖到某个目标阶段。"""
 
-    return Path(__file__).resolve().parents[2] / "third_party" / "LR-ASD"
+    if to_stage is None:
+        return True
+    requested_stage = LRASDStage(to_stage.strip().lower())
+    stage_order = list(LRASDStage)
+    return stage_order.index(requested_stage) >= stage_order.index(target_stage)
 
 
 def _bbox_from_lrasd(values: Sequence[float]) -> BoundingBox:

@@ -4,7 +4,9 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from asd_pipeline.exceptions import ASDArtifactParseError, ASDBackendExecutionError, ASDDependencyError
+from asd_pipeline.lrasd_pipeline import LRASDPipelineResult
 from asd_pipeline.lrasd_runtime import _bbox_from_lrasd, _smooth_scores
+from asd_pipeline.models import ArtifactPaths
 
 
 class LRASDRuntimeTests(unittest.TestCase):
@@ -30,25 +32,6 @@ class LRASDRuntimeTests(unittest.TestCase):
             with self.assertRaises(ASDArtifactParseError):
                 _convert_lrasd_outputs(Path(temp_dir))
 
-    @patch("asd_pipeline.lrasd_runtime.subprocess.run")
-    def test_run_lrasd_demo_raises_typed_backend_error(self, mock_run) -> None:
-        from asd_pipeline.lrasd_runtime import _run_lrasd_demo
-
-        mock_run.return_value.returncode = 2
-        mock_run.return_value.stdout = "demo stdout"
-        mock_run.return_value.stderr = "demo stderr"
-
-        with TemporaryDirectory() as temp_dir:
-            with self.assertRaises(ASDBackendExecutionError) as context:
-                _run_lrasd_demo(
-                    video_name="demo",
-                    video_folder=Path(temp_dir),
-                    output_dir=Path(temp_dir) / "outputs",
-                )
-
-        self.assertEqual(context.exception.returncode, 2)
-        self.assertEqual(context.exception.stderr, "demo stderr")
-
     @patch("asd_pipeline.lrasd_runtime.subprocess.run", side_effect=FileNotFoundError("ffmpeg"))
     def test_ensure_playable_mp4_raises_dependency_error_when_ffmpeg_is_missing(self, _mock_run) -> None:
         from asd_pipeline.lrasd_runtime import _ensure_playable_mp4
@@ -59,6 +42,64 @@ class LRASDRuntimeTests(unittest.TestCase):
             (avi_dir / "video_out.avi").write_bytes(b"avi")
             with self.assertRaises(ASDDependencyError):
                 _ensure_playable_mp4(Path(temp_dir))
+
+    @patch("asd_pipeline.lrasd_runtime.run_lrasd_pipeline")
+    def test_run_lrasd_pipeline_backend_maps_pipeline_backend_errors(self, mock_run_pipeline) -> None:
+        from asd_pipeline.lrasd_runtime import run_lrasd_pipeline_backend
+
+        mock_run_pipeline.side_effect = ASDBackendExecutionError(
+            "stage failed",
+            backend="lrasd",
+            output_dir=Path("/tmp/outputs"),
+            command=["python"],
+            returncode=2,
+            stderr="stage failed",
+        )
+        with TemporaryDirectory() as temp_dir:
+            video_path = Path(temp_dir) / "clip.mp4"
+            video_path.write_bytes(b"video")
+            with self.assertRaises(ASDBackendExecutionError):
+                run_lrasd_pipeline_backend(
+                    video_path=video_path,
+                    output_dir=Path(temp_dir) / "outputs",
+                    from_stage="extract_video",
+                    to_stage="extract_video",
+                )
+
+    @patch("asd_pipeline.lrasd_runtime.run_lrasd_pipeline")
+    @patch("asd_pipeline.lrasd_runtime._build_public_result")
+    def test_run_lrasd_pipeline_backend_builds_structured_result_after_score_stage(self, mock_build_result, mock_run_pipeline) -> None:
+        from asd_pipeline.lrasd_runtime import run_lrasd_pipeline_backend
+        from asd_pipeline.models import ActiveSpeakerResult
+
+        mock_run_pipeline.return_value = LRASDPipelineResult(
+            completed_stages=["score_asd"],
+            skipped_stages=[],
+            result=None,
+            artifacts=ArtifactPaths(output_dir=Path("/tmp/outputs")),
+        )
+        mock_build_result.return_value = ActiveSpeakerResult(
+            backend="lrasd",
+            config={"sample_fps": 8.0},
+            runtime={"asd_backend_resolved": "lrasd"},
+            timeline=[],
+            tracks=[],
+            frame_scores=[],
+            predictions=[],
+            metrics=None,
+            artifacts=ArtifactPaths(output_dir=Path("/tmp/outputs")),
+        )
+        with TemporaryDirectory() as temp_dir:
+            video_path = Path(temp_dir) / "clip.mp4"
+            video_path.write_bytes(b"video")
+            result = run_lrasd_pipeline_backend(
+                video_path=video_path,
+                output_dir=Path(temp_dir) / "outputs",
+                to_stage="score_asd",
+            )
+
+        self.assertIsNotNone(result.result)
+        mock_build_result.assert_called_once()
 
 
 if __name__ == "__main__":

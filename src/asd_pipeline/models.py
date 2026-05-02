@@ -200,6 +200,7 @@ class ArtifactPaths:
     pyavi_dir: Optional[Path] = None
     pyframes_dir: Optional[Path] = None
     pywork_dir: Optional[Path] = None
+    raw_raw_track_pickle: Optional[Path] = None
     raw_track_pickle: Optional[Path] = None
     raw_score_pickle: Optional[Path] = None
 
@@ -212,6 +213,7 @@ class ArtifactPaths:
             "pyavi_dir": str(self.pyavi_dir) if self.pyavi_dir else None,
             "pyframes_dir": str(self.pyframes_dir) if self.pyframes_dir else None,
             "pywork_dir": str(self.pywork_dir) if self.pywork_dir else None,
+            "raw_raw_track_pickle": str(self.raw_raw_track_pickle) if self.raw_raw_track_pickle else None,
             "raw_track_pickle": str(self.raw_track_pickle) if self.raw_track_pickle else None,
             "raw_score_pickle": str(self.raw_score_pickle) if self.raw_score_pickle else None,
         }

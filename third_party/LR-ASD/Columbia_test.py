@@ -46,6 +46,8 @@ parser.add_argument('--cropScale',             type=float, default=0.40, help='S
 
 parser.add_argument('--start',                 type=float, default=0.0,   help='The start time of the video in seconds')
 parser.add_argument('--duration',              type=float, default=0.0,  help='The duration of the video in seconds, when set as 0, will extract the whole video')
+parser.add_argument('--stage',                 type=str, default='', help='Run a single pipeline stage')
+parser.add_argument('--skipClean',             dest='skipClean', action='store_true', help='Reuse existing output directory without deleting it first')
 
 parser.add_argument('--evalCol',               dest='evalCol', action='store_true', help='Evaluate on Columbia dataset')
 parser.add_argument('--colSavePath',           type=str, default="/colDataPath",  help='Path for inputs, tmps and outputs')
@@ -82,6 +84,168 @@ if args.evalCol == True:
 else:
 	args.videoPath = glob.glob(os.path.join(args.videoFolder, args.videoName + '.*'))[0]
 	args.savePath = os.path.join(args.videoFolder, args.videoName)
+
+VALID_STAGES = (
+	'extract_video',
+	'extract_audio',
+	'extract_frames',
+	'detect_scenes',
+	'detect_faces',
+	'track_faces',
+	'crop_tracks',
+	'score_asd',
+	'render_overlay',
+)
+
+
+def prepare_runtime_paths(args):
+	# 统一初始化运行时目录路径，避免每个阶段重复拼接目录。
+	args.pyaviPath = os.path.join(args.savePath, 'pyavi')
+	args.pyframesPath = os.path.join(args.savePath, 'pyframes')
+	args.pyworkPath = os.path.join(args.savePath, 'pywork')
+	args.pycropPath = os.path.join(args.savePath, 'pycrop')
+	args.videoFilePath = os.path.join(args.pyaviPath, 'video.avi')
+	args.audioFilePath = os.path.join(args.pyaviPath, 'audio.wav')
+	return args
+
+
+def prepare_runtime_dirs(args, clean = False):
+	# 根据是否 clean 决定是否清空输出目录，并确保阶段目录存在。
+	prepare_runtime_paths(args)
+	if clean and os.path.exists(args.savePath):
+		rmtree(args.savePath)
+	os.makedirs(args.pyaviPath, exist_ok = True)
+	os.makedirs(args.pyframesPath, exist_ok = True)
+	os.makedirs(args.pyworkPath, exist_ok = True)
+	os.makedirs(args.pycropPath, exist_ok = True)
+	return args
+
+
+def load_pickle(path):
+	# 统一读取 pckl 工件，供阶段恢复复用。
+	with open(path, 'rb') as fil:
+		return pickle.load(fil)
+
+
+def extract_video_stage(args):
+	# 提取输入窗口视频，产物是 pyavi/video.avi。
+	if args.duration == 0:
+		command = ("ffmpeg -y -i %s -qscale:v 2 -threads %d -async 1 -r 25 %s -loglevel panic" % \
+			(args.videoPath, args.nDataLoaderThread, args.videoFilePath))
+	else:
+		command = ("ffmpeg -y -i %s -qscale:v 2 -threads %d -ss %.3f -to %.3f -async 1 -r 25 %s -loglevel panic" % \
+			(args.videoPath, args.nDataLoaderThread, args.start, args.start + args.duration, args.videoFilePath))
+	subprocess.call(command, shell=True, stdout=None)
+	sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Extract the video and save in %s \r\n" %(args.videoFilePath))
+
+
+def extract_audio_stage(args):
+	# 从窗口视频提取单声道 16k 音频。
+	command = ("ffmpeg -y -i %s -qscale:a 0 -ac 1 -vn -threads %d -ar 16000 %s -loglevel panic" % \
+		(args.videoFilePath, args.nDataLoaderThread, args.audioFilePath))
+	subprocess.call(command, shell=True, stdout=None)
+	sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Extract the audio and save in %s \r\n" %(args.audioFilePath))
+
+
+def extract_frames_stage(args):
+	# 把窗口视频导出成逐帧 jpg，供后续检测和可视化使用。
+	command = ("ffmpeg -y -i %s -qscale:v 2 -threads %d -f image2 %s -loglevel panic" % \
+		(args.videoFilePath, args.nDataLoaderThread, os.path.join(args.pyframesPath, '%06d.jpg')))
+	subprocess.call(command, shell=True, stdout=None)
+	sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Extract the frames and save in %s \r\n" %(args.pyframesPath))
+
+
+def detect_scenes_stage(args):
+	# 运行场景切分，并把结果写入 scene.pckl。
+	scene = scene_detect(args)
+	sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Scene detection and save in %s \r\n" %(args.pyworkPath))
+	return scene
+
+
+def detect_faces_stage(args):
+	# 运行人脸检测，并把逐帧检测结果写入 faces.pckl。
+	faces = inference_video(args)
+	sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Face detection and save in %s \r\n" %(args.pyworkPath))
+	return faces
+
+
+def track_faces_stage(args, scene = None, faces = None):
+	# 基于 scene 与 faces 生成原始轨迹，并新增 raw_tracks.pckl 作为阶段恢复工件。
+	if scene is None:
+		scene = load_pickle(os.path.join(args.pyworkPath, 'scene.pckl'))
+	if faces is None:
+		faces = load_pickle(os.path.join(args.pyworkPath, 'faces.pckl'))
+	allTracks = []
+	for shot in scene:
+		if shot[1].frame_num - shot[0].frame_num >= args.minTrack:
+			allTracks.extend(track_shot(args, faces[shot[0].frame_num:shot[1].frame_num]))
+	savePath = os.path.join(args.pyworkPath, 'raw_tracks.pckl')
+	with open(savePath, 'wb') as fil:
+		pickle.dump(allTracks, fil)
+	sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Face track and detected %d tracks \r\n" %len(allTracks))
+	return allTracks
+
+
+def crop_tracks_stage(args, allTracks = None):
+	# 从 raw_tracks.pckl 恢复原始轨迹，裁切出每个说话候选的人脸音视频片段。
+	if allTracks is None:
+		allTracks = load_pickle(os.path.join(args.pyworkPath, 'raw_tracks.pckl'))
+	vidTracks = []
+	for ii, track in tqdm.tqdm(enumerate(allTracks), total = len(allTracks)):
+		vidTracks.append(crop_video(args, track, os.path.join(args.pycropPath, '%05d'%ii)))
+	savePath = os.path.join(args.pyworkPath, 'tracks.pckl')
+	with open(savePath, 'wb') as fil:
+		pickle.dump(vidTracks, fil)
+	sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Face Crop and saved in %s tracks \r\n" %args.pycropPath)
+	return vidTracks
+
+
+def score_asd_stage(args, vidTracks = None):
+	# 对 pycrop 目录下的每个候选轨迹运行 ASD 打分，并写入 scores.pckl。
+	if vidTracks is None:
+		vidTracks = load_pickle(os.path.join(args.pyworkPath, 'tracks.pckl'))
+	files = glob.glob("%s/*.avi"%args.pycropPath)
+	files.sort()
+	scores = evaluate_network(files, args)
+	savePath = os.path.join(args.pyworkPath, 'scores.pckl')
+	with open(savePath, 'wb') as fil:
+		pickle.dump(scores, fil)
+	sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Scores extracted and saved in %s \r\n" %args.pyworkPath)
+	return scores
+
+
+def render_overlay_stage(args, vidTracks = None, scores = None):
+	# 使用 tracks 与 scores 渲染最终 overlay 视频。
+	if vidTracks is None:
+		vidTracks = load_pickle(os.path.join(args.pyworkPath, 'tracks.pckl'))
+	if scores is None:
+		scores = load_pickle(os.path.join(args.pyworkPath, 'scores.pckl'))
+	visualization(vidTracks, scores, args)
+
+
+def run_stage(args, stage):
+	# 单阶段入口：供外层 pipeline 编排器逐阶段调用。
+	prepare_runtime_dirs(args, clean = False)
+	if stage == 'extract_video':
+		extract_video_stage(args)
+	elif stage == 'extract_audio':
+		extract_audio_stage(args)
+	elif stage == 'extract_frames':
+		extract_frames_stage(args)
+	elif stage == 'detect_scenes':
+		detect_scenes_stage(args)
+	elif stage == 'detect_faces':
+		detect_faces_stage(args)
+	elif stage == 'track_faces':
+		track_faces_stage(args)
+	elif stage == 'crop_tracks':
+		crop_tracks_stage(args)
+	elif stage == 'score_asd':
+		score_asd_stage(args)
+	elif stage == 'render_overlay':
+		render_overlay_stage(args)
+	else:
+		raise ValueError(f'Unsupported stage: {stage}')
 
 def scene_detect(args):
 	# CPU: Scene detection, output is the list of each shot's time duration
@@ -454,83 +618,28 @@ def main():
 	#     └── tracks.pckl (face tracking result)
 	# ```
 
-	# Initialization 
-	args.pyaviPath = os.path.join(args.savePath, 'pyavi')
-	args.pyframesPath = os.path.join(args.savePath, 'pyframes')
-	args.pyworkPath = os.path.join(args.savePath, 'pywork')
-	args.pycropPath = os.path.join(args.savePath, 'pycrop')
-	if os.path.exists(args.savePath):
-		rmtree(args.savePath)
-	os.makedirs(args.pyaviPath, exist_ok = True) # The path for the input video, input audio, output video
-	os.makedirs(args.pyframesPath, exist_ok = True) # Save all the video frames
-	os.makedirs(args.pyworkPath, exist_ok = True) # Save the results in this process by the pckl method
-	os.makedirs(args.pycropPath, exist_ok = True) # Save the detected face clips (audio+video) in this process
+	prepare_runtime_dirs(args, clean = (args.skipClean == False))
+	if args.stage:
+		if args.stage not in VALID_STAGES:
+			raise ValueError(f'Unsupported stage: {args.stage}')
+		run_stage(args, args.stage)
+		return
 
-	# Extract video
-	args.videoFilePath = os.path.join(args.pyaviPath, 'video.avi')
-	# If duration did not set, extract the whole video, otherwise extract the video from 'args.start' to 'args.start + args.duration'
-	if args.duration == 0:
-		command = ("ffmpeg -y -i %s -qscale:v 2 -threads %d -async 1 -r 25 %s -loglevel panic" % \
-			(args.videoPath, args.nDataLoaderThread, args.videoFilePath))
-	else:
-		command = ("ffmpeg -y -i %s -qscale:v 2 -threads %d -ss %.3f -to %.3f -async 1 -r 25 %s -loglevel panic" % \
-			(args.videoPath, args.nDataLoaderThread, args.start, args.start + args.duration, args.videoFilePath))
-	subprocess.call(command, shell=True, stdout=None)
-	sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Extract the video and save in %s \r\n" %(args.videoFilePath))
-	
-	# Extract audio
-	args.audioFilePath = os.path.join(args.pyaviPath, 'audio.wav')
-	command = ("ffmpeg -y -i %s -qscale:a 0 -ac 1 -vn -threads %d -ar 16000 %s -loglevel panic" % \
-		(args.videoFilePath, args.nDataLoaderThread, args.audioFilePath))
-	subprocess.call(command, shell=True, stdout=None)
-	sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Extract the audio and save in %s \r\n" %(args.audioFilePath))
-
-	# Extract the video frames
-	command = ("ffmpeg -y -i %s -qscale:v 2 -threads %d -f image2 %s -loglevel panic" % \
-		(args.videoFilePath, args.nDataLoaderThread, os.path.join(args.pyframesPath, '%06d.jpg'))) 
-	subprocess.call(command, shell=True, stdout=None)
-	sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Extract the frames and save in %s \r\n" %(args.pyframesPath))
-
-	# Scene detection for the video frames
-	scene = scene_detect(args)
-	sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Scene detection and save in %s \r\n" %(args.pyworkPath))	
-
-	# Face detection for the video frames
-	faces = inference_video(args)
-	sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Face detection and save in %s \r\n" %(args.pyworkPath))
-
-	# Face tracking
-	allTracks, vidTracks = [], []
-	for shot in scene:
-		if shot[1].frame_num - shot[0].frame_num >= args.minTrack: # Discard the shot frames less than minTrack frames
-			allTracks.extend(track_shot(args, faces[shot[0].frame_num:shot[1].frame_num])) # 'frames' to present this tracks' timestep, 'bbox' presents the location of the faces
-	sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Face track and detected %d tracks \r\n" %len(allTracks))
-
-	# Face clips cropping
-	for ii, track in tqdm.tqdm(enumerate(allTracks), total = len(allTracks)):
-		vidTracks.append(crop_video(args, track, os.path.join(args.pycropPath, '%05d'%ii)))
-	savePath = os.path.join(args.pyworkPath, 'tracks.pckl')
-	with open(savePath, 'wb') as fil:
-		pickle.dump(vidTracks, fil)
-	sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Face Crop and saved in %s tracks \r\n" %args.pycropPath)
-	fil = open(savePath, 'rb')
-	vidTracks = pickle.load(fil)
-
-	# Active Speaker Detection
-	files = glob.glob("%s/*.avi"%args.pycropPath)
-	files.sort()
-	scores = evaluate_network(files, args)
-	savePath = os.path.join(args.pyworkPath, 'scores.pckl')
-	with open(savePath, 'wb') as fil:
-		pickle.dump(scores, fil)
-	sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Scores extracted and saved in %s \r\n" %args.pyworkPath)
+	extract_video_stage(args)
+	extract_audio_stage(args)
+	extract_frames_stage(args)
+	scene = detect_scenes_stage(args)
+	faces = detect_faces_stage(args)
+	allTracks = track_faces_stage(args, scene = scene, faces = faces)
+	vidTracks = crop_tracks_stage(args, allTracks = allTracks)
+	scores = score_asd_stage(args, vidTracks = vidTracks)
 
 	if args.evalCol == True:
 		evaluate_col_ASD(vidTracks, scores, args) # The columnbia video is too big for visualization. You can still add the `visualization` funcition here if you want
 		quit()
 	else:
 		# Visualization, save the result as the new video	
-		visualization(vidTracks, scores, args)	
+		render_overlay_stage(args, vidTracks = vidTracks, scores = scores)	
 
 if __name__ == '__main__':
     main()
