@@ -12,7 +12,6 @@ from scenedetect.frame_timecode import FrameTimecode
 from scenedetect.stats_manager import StatsManager
 from scenedetect.detectors import ContentDetector
 
-from model.faceDetector.s3fd import S3FD
 from ASD import ASD
 
 warnings.filterwarnings("ignore")
@@ -272,6 +271,8 @@ def inference_video(args):
 	detectorDevice = args.detectorDevice or args.device
 	DET = None
 	if detector_backend == 's3fd':
+		# 懒加载 S3FD，避免在使用 opencv-cascade 时强依赖 torchvision。
+		from model.faceDetector.s3fd import S3FD
 		DET = S3FD(device=detectorDevice)
 	elif detector_backend != 'opencv-cascade':
 		raise ValueError(f'Unsupported detector backend: {args.detectorBackend}')
@@ -293,6 +294,7 @@ def inference_video(args):
 				bbox.copy() for bbox in bboxes
 				if (bbox[2] - bbox[0]) > 1 and (bbox[3] - bbox[1]) > 1
 			]
+			bboxes = last_frame_dets
 		else:
 			bboxes = last_frame_dets
 		dets.append([])
@@ -419,11 +421,27 @@ def crop_video(args, track, cropFile):
 		cs  = args.cropScale
 		bs  = dets['s'][fidx]   # Detection box size
 		bsi = int(bs * (1 + 2 * cs))  # Pad videos by this amount 
+		if frame < 0 or frame >= len(flist):
+			# 防御性跳过非法帧索引，保持输出长度稳定。
+			vOut.write(numpy.full((224, 224, 3), 110, dtype=numpy.uint8))
+			continue
 		image = cv2.imread(flist[frame])
+		if image is None:
+			# 防御性兜底：读帧失败时写入灰底帧，避免 resize 崩溃。
+			vOut.write(numpy.full((224, 224, 3), 110, dtype=numpy.uint8))
+			continue
 		frame = numpy.pad(image, ((bsi,bsi), (bsi,bsi), (0, 0)), 'constant', constant_values=(110, 110))
 		my  = dets['y'][fidx] + bsi  # BBox center Y
 		mx  = dets['x'][fidx] + bsi  # BBox center X
-		face = frame[int(my-bs):int(my+bs*(1+2*cs)),int(mx-bs*(1+cs)):int(mx+bs*(1+cs))]
+		y1 = max(0, int(my-bs))
+		y2 = min(frame.shape[0], int(my+bs*(1+2*cs)))
+		x1 = max(0, int(mx-bs*(1+cs)))
+		x2 = min(frame.shape[1], int(mx+bs*(1+cs)))
+		face = frame[y1:y2, x1:x2]
+		if face.size == 0 or face.shape[0] == 0 or face.shape[1] == 0:
+			# 边界裁剪为空时写入灰底帧，保证后续 ASD 阶段可继续运行。
+			vOut.write(numpy.full((224, 224, 3), 110, dtype=numpy.uint8))
+			continue
 		vOut.write(cv2.resize(face, (224, 224)))
 	audioTmp    = cropFile + '.wav'
 	audioStart  = (track['frame'][0]) / 25

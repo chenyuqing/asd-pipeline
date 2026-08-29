@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ASD Pipeline - 系统架构图</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0d1117; color: #c9d1d9; margin: 0; padding: 20px; }
+  h1 { text-align: center; color: #58a6ff; margin-bottom: 30px; }
+  .mermaid { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 20px; margin-bottom: 30px; overflow-x: auto; }
+  h2 { color: #f0883e; border-bottom: 1px solid #30363d; padding-bottom: 8px; margin-top: 40px; }
+</style>
+</head>
+<body>
+
+<h1>ASD Pipeline v0.2.0 — 系统架构图</h1>
+
+<h2>1. 整体系统架构</h2>
+<div class="mermaid">
+graph TB
+    subgraph Entry["🚪 入口层"]
+        CLI["asd-pipeline CLI<br/>cli.py → argparse"]
+        PY_API["Python API<br/>api.py → 2 个公开函数"]
+        MAIN["python -m asd_pipeline<br/>__main__.py → cli.main()"]
+    end
+
+    subgraph API_Layer["📦 公开 API"]
+        FULL["run_active_speaker_detection()<br/>完整端到端运行"]
+        STAGED["run_active_speaker_detection_pipeline()<br/>分阶段运行 · 支持断点续跑"]
+        VALIDATE["_validate_common_inputs()<br/>共享输入校验"]
+    end
+
+    subgraph Pipeline["⚙️ 管线层"]
+        direction TB
+
+        subgraph LRASD["LR-ASD 管线 (主线)"]
+            LR_ORCH["lrasd_pipeline.py<br/>9 阶段编排器"]
+            LR_RT["lrasd_runtime.py<br/>后端运行 + 输出转换"]
+            LR_STAGES["9 个阶段<br/>extract_video → extract_audio<br/>→ extract_frames → detect_scenes<br/>→ detect_faces → track_faces<br/>→ crop_tracks → score_asd<br/>→ render_overlay"]
+        end
+
+        subgraph Heuristic["启发式管线 (Legacy)"]
+            HEU_PIPE["pipeline.py<br/>run_samples_prototype()<br/>run_video_prototype()"]
+            HEU_CV["opencv_runtime.py<br/>人脸检测器工厂<br/>MediaPipe / OpenCV / Hybrid"]
+            HEU_TRACK["tracking.py<br/>GreedyIoUTracker<br/>IoU + 运动预测"]
+        end
+    end
+
+    subgraph Core["🧠 核心算法层"]
+        SCORING["scoring.py<br/>视听觉分数融合<br/>归一化 · 竞争 · 音频增益"]
+        AUDIO["audio.py<br/>ffmpeg 提取音频<br/>RMS 能量计算"]
+        VISUAL["visual.py<br/>嘴部运动检测<br/>人脸相似度"]
+        METRICS["metrics.py<br/>标注加载 · 预测评估<br/>accuracy/precision/recall/F1"]
+    end
+
+    subgraph Models["📐 数据模型"]
+        BBOX["BoundingBox<br/>xywh + IoU + 裁剪"]
+        TRACK["Track<br/>track_id + 观测序列"]
+        FRAME_SCORE["FrameScore<br/>候选者 + 获胜 track"]
+        PREDICTION["Prediction<br/>active_track_id + score"]
+        RESULT["ActiveSpeakerResult<br/>统一公开结果"]
+        CONFIG["PrototypeConfig<br/>所有参数 frozen dataclass"]
+        ARTIFACTS["ArtifactPaths<br/>输出文件路径集合"]
+    end
+
+    subgraph Errors["❌ 错误体系"]
+        ASD_ERR["ASDError (base)"]
+        INPUT_ERR["ASDInputError"]
+        DEP_ERR["ASDDependencyError"]
+        BACKEND_ERR["ASDBackendExecutionError"]
+        PARSE_ERR["ASDArtifactParseError"]
+    end
+
+    subgraph External["🔌 外部依赖"]
+        FFMPEG["FFmpeg<br/>音视频提取/编码"]
+        TORCH["PyTorch<br/>LR-ASD 模型推理"]
+        MEDIAPIPE["MediaPipe<br/>人脸检测 (可选)"]
+        SCENEDETECT["PySceneDetect<br/>镜头边界检测"]
+        S3FD["S3FD 人脸检测器<br/>内置于 LR-ASD"]
+    end
+
+    subgraph ThirdParty["📦 内嵌第三方 — third_party/LR-ASD/"]
+        COLUMBIA["Columbia_test.py<br/>主推理脚本<br/>支持分阶段运行"]
+        ASD_MODEL["ASD.py → Model.py<br/>ASD_Model 网络<br/>视觉编码器 + 音频编码器<br/>+ 注意力融合 + biGRU 检测"]
+        S3FD_DET["model/faceDetector/s3fd/<br/>S3FD 人脸检测器"]
+        WEIGHTS["weight/pretrain_AVA.model<br/>预训练权重"]
+    end
+
+    subgraph Output["💾 输出产物"]
+        JSONS["config.json · tracks.json<br/>frame_scores.json<br/>predictions.json · metrics.json"]
+        PICKLES["tracks.pckl · scores.pckl<br/>raw_tracks.pckl · faces.pckl<br/>scene.pckl"]
+        VIDEO_OUT["validation_overlay.mp4<br/>人脸框 + 说话人标注叠加"]
+    end
+
+    %% 连线
+    Entry --> API_Layer
+    API_Layer --> Pipeline
+    LR_ORCH -->|subprocess| COLUMBIA
+    LR_ORCH --> LR_STAGES
+    LR_RT --> HEU_PIPE
+    HEU_PIPE --> HEU_CV
+    HEU_PIPE --> HEU_TRACK
+    Pipeline --> Core
+    Pipeline --> Models
+    Pipeline --> Errors
+    Pipeline --> External
+    Pipeline --> Output
+    COLUMBIA --> ASD_MODEL
+    COLUMBIA --> S3FD_DET
+    ASD_MODEL --> WEIGHTS
+    HEU_CV --> MEDIAPIPE
+    LR_STAGES --> FFMPEG
+    LR_STAGES --> SCENEDETECT
+
+    style Entry fill:#1a2332,stroke:#58a6ff,color:#c9d1d9
+    style API_Layer fill:#1a2332,stroke:#3fb950,color:#c9d1d9
+    style Pipeline fill:#1a2332,stroke:#d2a8ff,color:#c9d1d9
+    style Core fill:#1a2332,stroke:#f0883e,color:#c9d1d9
+    style Models fill:#1a2332,stroke:#f778ba,color:#c9d1d9
+    style Errors fill:#1a2332,stroke:#e5534b,color:#c9d1d9
+    style External fill:#1a2332,stroke:#8b949e,color:#c9d1d9
+    style ThirdParty fill:#1a2332,stroke:#e5534b,color:#c9d1d9
+    style Output fill:#1a2332,stroke:#8b949e,color:#c9d1d9
+</div>
+
+<h2>2. LR-ASD 分阶段管线 (主线)</h2>
+<div class="mermaid">
+sequenceDiagram
+    actor U as 👤 用户
+    participant CLI as 🖥️ CLI / API
+    participant ORCH as 🔧 lrasd_pipeline.py<br/>阶段编排器
+    participant SUB as 📦 Columbia_test.py<br/>子进程
+    participant FF as 🎬 FFmpeg
+    participant SD as 🎞️ PySceneDetect
+    participant S3FD as 👁️ S3FD 人脸检测
+    participant ASD as 🧠 LR-ASD 模型
+    participant FS as 💾 文件系统
+
+    U->>CLI: asd-pipeline input.mp4 -o outputs/run-001
+
+    rect rgb(30,38,48)
+    Note over ORCH,FS: 可选: 从中间阶段恢复 --from-stage detect_faces --reuse-existing-artifacts
+    end
+
+    CLI->>ORCH: run_lrasd_pipeline(video_path, output_dir, stages)
+
+    loop 遍历 9 个阶段
+        ORCH->>ORCH: is_stage_complete(context, stage)
+        alt 产物存在 && reuse_existing
+            ORCH->>ORCH: ⏭️ 跳过此阶段
+        else 需要执行
+            ORCH->>SUB: subprocess.run([Columbia_test.py, --stage, stage_name])
+        end
+    end
+
+    rect rgb(30,40,55)
+    Note over SUB,FS: Stage 1: extract_video
+    SUB->>FF: ffmpeg -i input.mp4 → pyavi/video.avi (25fps)
+    FF-->>FS: video.avi
+    end
+
+    rect rgb(30,40,55)
+    Note over SUB,FS: Stage 2: extract_audio
+    SUB->>FF: ffmpeg → pyavi/audio.wav (16kHz mono)
+    FF-->>FS: audio.wav
+    end
+
+    rect rgb(30,40,55)
+    Note over SUB,FS: Stage 3: extract_frames
+    SUB->>FF: ffmpeg → pyframes/*.jpg
+    FF-->>FS: 帧图像序列
+    end
+
+    rect rgb(30,40,55)
+    Note over SUB,FS: Stage 4: detect_scenes
+    SUB->>SD: scenedetect → shot boundaries
+    SD-->>FS: pywork/scene.pckl
+    end
+
+    rect rgb(30,40,55)
+    Note over SUB,FS: Stage 5: detect_faces
+    SUB->>S3FD: 逐帧检测人脸
+    S3FD-->>FS: pywork/faces.pckl
+    end
+
+    rect rgb(30,40,55)
+    Note over SUB,FS: Stage 6: track_faces
+    SUB->>SUB: 按镜头分组 → Hungarian 追踪
+    SUB-->>FS: pywork/raw_tracks.pckl
+    end
+
+    rect rgb(30,40,55)
+    Note over SUB,FS: Stage 7: crop_tracks
+    SUB->>FF: 裁剪人脸区域 + 提取音频
+    FF-->>FS: pycrop/*.avi + pywork/tracks.pckl
+    end
+
+    rect rgb(30,40,55)
+    Note over SUB,FS: Stage 8: score_asd (核心)
+    SUB->>ASD: 视觉编码器 (3D CNN) + 音频编码器 (2D CNN)
+    ASD->>ASD: 注意力融合 + biGRU 检测
+    ASD-->>FS: pywork/scores.pckl
+    end
+
+    rect rgb(30,40,55)
+    Note over SUB,FS: Stage 9: render_overlay
+    SUB->>FF: OpenCV 绘制人脸框 + 标签 → ffmpeg 编码
+    FF-->>FS: pyavi/video_out.avi → validation_overlay.mp4
+    end
+
+    ORCH->>ORCH: _convert_lrasd_outputs()
+    ORCH->>FS: 读取 tracks.pckl + scores.pckl
+    ORCH->>ORCH: _smooth_scores() → BoundingBox 转换
+    ORCH->>FS: 写入 JSON 产物
+    ORCH-->>CLI: ActiveSpeakerResult
+    CLI-->>U: JSON 摘要输出到 stdout
+</div>
+
+<h2>3. 启发式管线数据流 (Legacy)</h2>
+<div class="mermaid">
+graph LR
+    subgraph Input["输入"]
+        VIDEO["输入视频<br/>MP4/MOV/AVI"]
+    end
+
+    subgraph Stage1["阶段 1: 采样 + 人脸检测"]
+        SAMPLER["iter_sampled_video_frames()<br/>OpenCV VideoCapture<br/>8 FPS 采样"]
+        DETECTOR["Face Detector 工厂<br/>auto / mediapipe<br/>opencv-cascade / hybrid"]
+        FRAMES["FrameSample[]<br/>{frame_index, timestamp_s,<br/>detections: DetectedFace[]}"]
+    end
+
+    subgraph Stage2["阶段 2: 人脸追踪"]
+        TRACKER["GreedyIoUTracker<br/>IoU(0.5) + 中心距离(0.2)<br/>+ 面积比(0.15) + 外观(0.15)<br/>+ 线性运动预测"]
+        TRACKS["Track[]<br/>{track_id, observations:<br/>TrackObservation[]}"]
+    end
+
+    subgraph Stage3["阶段 3: 视听觉特征提取"]
+        MOUTH["visual.py<br/>compute_mouth_motion()<br/>嘴部区域 MAE"]
+        FACE_SIM["visual.py<br/>compute_face_similarity()<br/>全脸 MAE"]
+        RMS["audio.py<br/>ffmpeg 提取 WAV<br/>rms_for_timestamps()<br/>滑动窗口 RMS 能量"]
+    end
+
+    subgraph Stage4["阶段 4: 分数融合"]
+        NORM["normalize_visual_track_scores()<br/>平滑 + minmax 归一化"]
+        COMP["relative_competition_scores()<br/>帧内候选者相对竞争"]
+        CTX["visual_context_score()<br/>0.7 × track + 0.3 × competition"]
+        GAIN["apply_audio_gain()<br/>base × (0.25 + 0.75 × audio_norm)"]
+        THRESH["active_threshold = 0.45<br/>min_audio_gate = 0.2<br/>→ Prediction"]
+    end
+
+    subgraph Output2["输出"]
+        JSON_OUT["config.json<br/>tracks.json<br/>frame_scores.json<br/>predictions.json"]
+        OVERLAY["validation_overlay.mp4<br/>人脸框 + 说话人标注"]
+    end
+
+    VIDEO --> SAMPLER
+    SAMPLER --> DETECTOR
+    DETECTOR --> FRAMES
+    FRAMES --> TRACKER
+    TRACKER --> TRACKS
+
+    TRACKS --> MOUTH
+    TRACKS --> FACE_SIM
+    VIDEO --> RMS
+
+    MOUTH --> NORM
+    FACE_SIM --> TRACKER
+    RMS --> GAIN
+    NORM --> COMP
+    COMP --> CTX
+    CTX --> GAIN
+    GAIN --> THRESH
+
+    THRESH --> JSON_OUT
+    THRESH --> OVERLAY
+
+    style Stage1 fill:#1a2332,stroke:#58a6ff,color:#c9d1d9
+    style Stage2 fill:#1a2332,stroke:#d2a8ff,color:#c9d1d9
+    style Stage3 fill:#1a2332,stroke:#f0883e,color:#c9d1d9
+    style Stage4 fill:#1a2332,stroke:#3fb950,color:#c9d1d9
+    style Output2 fill:#1a2332,stroke:#f778ba,color:#c9d1d9
+</div>
+
+<h2>4. 公开 API 表面</h2>
+<div class="mermaid">
+graph TB
+    subgraph PublicAPI["公开 API — api.py"]
+        FULL_RUN["run_active_speaker_detection()<br/><br/>参数:<br/>video_path · output_dir<br/>config · device · detector_backend<br/>start · duration<br/>annotations<br/><br/>返回: ActiveSpeakerResult"]
+        STAGED_RUN["run_active_speaker_detection_pipeline()<br/><br/>参数:<br/>video_path · output_dir<br/>from_stage · to_stage<br/>reuse_existing_artifacts<br/>force_rerun_stages<br/>config · device · annotations<br/><br/>返回: LRASDPipelineResult"]
+    end
+
+    subgraph Internal["内部调用链"]
+        VALIDATE2["_validate_common_inputs()<br/>检查文件存在 · 创建输出目录"]
+        LR_BACKEND["run_lrasd_backend()<br/>lrasd_runtime.py"]
+        LR_STAGED["run_lrasd_pipeline_backend()<br/>lrasd_runtime.py"]
+        HEURISTIC["run_video_prototype()<br/>pipeline.py"]
+    end
+
+    subgraph Results["返回结构"]
+        ASR["ActiveSpeakerResult<br/><br/>backend · config<br/>runtime · timeline<br/>tracks · frame_scores<br/>predictions · metrics<br/>artifacts"]
+        LRPR["LRASDPipelineResult<br/><br/>completed_stages<br/>skipped_stages<br/>result: ActiveSpeakerResult<br/>artifacts: ArtifactPaths"]
+    end
+
+    subgraph Exports["__init__.py 公开导出"]
+        EXPORTS["run_active_speaker_detection<br/>run_active_speaker_detection_pipeline<br/>PrototypeConfig<br/>ActiveSpeakerResult · ArtifactPaths<br/>ASDError · ASDInputError<br/>ASDDependencyError · ASDBackendExecutionError<br/>ASDArtifactParseError<br/>LRASDPipelineResult · LRASDStage"]
+    end
+
+    FULL_RUN --> VALIDATE2
+    STAGED_RUN --> VALIDATE2
+    VALIDATE2 --> LR_BACKEND
+    VALIDATE2 --> LR_STAGED
+    VALIDATE2 --> HEURISTIC
+    LR_BACKEND --> ASR
+    LR_STAGED --> LRPR
+    HEURISTIC --> ASR
+    LRPR --> ASR
+
+    style PublicAPI fill:#1a2332,stroke:#3fb950,color:#c9d1d9
+    style Internal fill:#1a2332,stroke:#d2a8ff,color:#c9d1d9
+    style Results fill:#1a2332,stroke:#58a6ff,color:#c9d1d9
+    style Exports fill:#1a2332,stroke:#f0883e,color:#c9d1d9
+</div>
+
+<h2>5. LR-ASD 模型架构 (内嵌第三方)</h2>
+<div class="mermaid">
+graph TB
+    subgraph Input3["输入"]
+        FACE_CROPS["人脸裁剪序列<br/>pycrop/*.avi<br/>112×112 灰度"]
+        AUDIO_WAV["音频片段<br/>16kHz mono PCM"]
+    end
+
+    subgraph VisualEnc["视觉编码器 — model/Encoder.py"]
+        V_CONV["3D 卷积层<br/>conv3d(1→32, kernel=5→3)<br/>+ BatchNorm3d + ReLU"]
+        V_POOL["3D 自适应池化<br/>AdaptiveAvgPool3d → 1×1×1"]
+        V_FC["全连接层<br/>FC(32→128)<br/>输出: 128维视觉特征"]
+    end
+
+    subgraph AudioEnc["音频编码器 — model/Encoder.py"]
+        A_CONV["2D 卷积层<br/>conv2d(1→64, kernel=3)<br/>+ BatchNorm2d + ReLU"]
+        A_POOL["2D 自适应池化<br/>AdaptiveAvgPool2d → 1×1"]
+        A_FC["全连接层<br/>FC(64→128)<br/>输出: 128维音频特征"]
+    end
+
+    subgraph Fusion["融合层 — model/Classifier.py"]
+        ATTENTION["交叉注意力机制<br/>视觉特征 ↔ 音频特征<br/>学习模态间关联"]
+        CONCAT["特征拼接<br/>[visual, audio] → 256维<br/>+ FC(256→128)"]
+    end
+
+    subgraph Detector["检测器 — model/Classifier.py"]
+        BIGRU["双向 GRU<br/>输入: 128维<br/>隐藏: 128维<br/>num_layers: 1"]
+        FC_OUT["输出层<br/>FC(256→1) + Sigmoid<br/>输出: active_speaker 概率"]
+    end
+
+    subgraph Output4["输出"]
+        SCORES["scores.pckl<br/>逐帧 active speaker 分数<br/>(每个 track 一个分数)"]
+    end
+
+    FACE_CROPS --> V_CONV
+    V_CONV --> V_POOL --> V_FC
+    AUDIO_WAV --> A_CONV
+    A_CONV --> A_POOL --> A_FC
+
+    V_FC --> ATTENTION
+    A_FC --> ATTENTION
+    ATTENTION --> CONCAT
+    CONCAT --> BIGRU
+    BIGRU --> FC_OUT
+    FC_OUT --> SCORES
+
+    style VisualEnc fill:#1a2332,stroke:#58a6ff,color:#c9d1d9
+    style AudioEnc fill:#1a2332,stroke:#f0883e,color:#c9d1d9
+    style Fusion fill:#1a2332,stroke:#d2a8ff,color:#c9d1d9
+    style Detector fill:#1a2332,stroke:#3fb950,color:#c9d1d9
+</div>
+
+<h2>6. 数据模型与错误体系</h2>
+<div class="mermaid">
+graph TB
+    subgraph DataModels["数据模型 — models.py"]
+        direction TB
+
+        BB["BoundingBox<br/>x · y · width · height<br/>+ area() · iou() · clip()<br/>+ center() · diagonal()"]
+        DF["DetectedFace<br/>bbox: BoundingBox<br/>face_crop: ndarray<br/>confidence: float"]
+        FS2["FrameStamp<br/>frame_index: int<br/>timestamp_s: float"]
+        FSAMP["FrameSample<br/>frame_index · timestamp_s<br/>detections: DetectedFace[]"]
+
+        TO["TrackObservation<br/>frame_index · timestamp_s<br/>bbox · visual_score<br/>audio_score · fused_score"]
+        TR2["Track<br/>track_id: int<br/>observations: TrackObservation[]"]
+
+        CS["CandidateScore<br/>track_id · visual_score<br/>audio_score · fused_score"]
+        FRSC["FrameScore<br/>timestamp_s<br/>candidates: CandidateScore[]<br/>winning_track_id"]
+
+        PRED["Prediction<br/>frame_index: int<br/>timestamp_s: float<br/>active_track_id: int<br/>score: float"]
+    end
+
+    subgraph Aggregate["聚合结构"]
+        RA["RunArtifacts (Legacy)<br/>config · timeline<br/>tracks · frame_scores<br/>predictions · metrics"]
+        AP2["ArtifactPaths<br/>overlay_video · config_json<br/>tracks_json · frame_scores_json<br/>predictions_json · metrics_json"]
+        ASR2["ActiveSpeakerResult (统一)<br/>backend · config · runtime<br/>timeline · tracks · frame_scores<br/>predictions · metrics · artifacts"]
+    end
+
+    subgraph Config2["配置"]
+        PC["PrototypeConfig (frozen)<br/>sample_fps: 8.0<br/>detector: auto<br/>active_threshold: 0.45<br/>min_audio_gate: 0.2<br/>visual_weight: 0.7<br/>……"]
+    end
+
+    subgraph Errors2["错误体系 — exceptions.py"]
+        direction TB
+        BASE2["ASDError<br/>(base exception)"]
+        IN2["ASDInputError<br/>输入校验失败"]
+        DEP2["ASDDependencyError<br/>依赖缺失 (ffmpeg)"]
+        EXEC2["ASDBackendExecutionError<br/>子进程执行失败<br/>{backend, returncode, stdout, stderr}"]
+        PARSE2["ASDArtifactParseError<br/>产物解析失败"]
+
+        BASE2 --> IN2
+        BASE2 --> DEP2
+        BASE2 --> EXEC2
+        BASE2 --> PARSE2
+    end
+
+    BB --> DF
+    FS2 --> FSAMP
+    DF --> FSAMP
+
+    BB --> TO
+    FS2 --> TO
+    TO --> TR2
+
+    TO --> CS
+    CS --> FRSC
+
+    FRSC --> PRED
+
+    TR2 --> RA
+    FRSC --> RA
+    PRED --> RA
+    RA --> ASR2
+    AP2 --> ASR2
+    Config2 --> ASR2
+
+    style DataModels fill:#1a2332,stroke:#58a6ff,color:#c9d1d9
+    style Aggregate fill:#1a2332,stroke:#3fb950,color:#c9d1d9
+    style Config2 fill:#1a2332,stroke:#f0883e,color:#c9d1d9
+    style Errors2 fill:#1a2332,stroke:#e5534b,color:#c9d1d9
+</div>
+
+<h2>7. 目录职责速览</h2>
+<div class="mermaid">
+graph LR
+    subgraph SRC["src/asd_pipeline/"]
+        direction TB
+
+        subgraph L1["公开 API 层"]
+            A1["__init__.py 公开导出"]
+            A2["api.py 2 个入口函数"]
+            A3["cli.py argparse CLI"]
+            A4["__main__.py 模块入口"]
+        end
+
+        subgraph L2["管线编排层"]
+            B1["lrasd_pipeline.py<br/>9 阶段编排 · 断点续跑"]
+            B2["lrasd_runtime.py<br/>后端运行 · 输出转换"]
+            B3["pipeline.py<br/>启发式管线"]
+        end
+
+        subgraph L3["运行时层"]
+            C1["opencv_runtime.py<br/>人脸检测器工厂"]
+            C2["tracking.py<br/>GreedyIoUTracker"]
+        end
+
+        subgraph L4["核心算法层"]
+            D1["scoring.py 分数融合"]
+            D2["audio.py 音频特征"]
+            D3["visual.py 视觉特征"]
+        end
+
+        subgraph L5["数据 & 工具层"]
+            E1["models.py 全部数据结构"]
+            E2["config.py 配置 dataclass"]
+            E3["exceptions.py 错误体系"]
+            E4["metrics.py 评估指标"]
+            E5["utils.py 工具函数"]
+            E6["visualize.py 叠加渲染"]
+            E7["unitalk.py 数据集加载"]
+        end
+
+        L1 --> L2
+        L2 --> L3
+        L3 --> L4
+        L4 --> L5
+    end
+
+    subgraph THIRD["third_party/LR-ASD/"]
+        direction TB
+        T1["Columbia_test.py<br/>主推理脚本"]
+        T2["model/Model.py<br/>ASD_Model 网络"]
+        T3["model/Encoder.py<br/>视觉+音频编码器"]
+        T4["model/Classifier.py<br/>注意力融合+biGRU"]
+        T5["model/faceDetector/s3fd/<br/>S3FD 人脸检测器"]
+    end
+
+    L2 -.->|subprocess| T1
+
+    style L1 fill:#1a2332,stroke:#3fb950,color:#c9d1d9
+    style L2 fill:#1a2332,stroke:#d2a8ff,color:#c9d1d9
+    style L3 fill:#1a2332,stroke:#58a6ff,color:#c9d1d9
+    style L4 fill:#1a2332,stroke:#f0883e,color:#c9d1d9
+    style L5 fill:#1a2332,stroke:#f778ba,color:#c9d1d9
+    style THIRD fill:#1a2332,stroke:#e5534b,color:#c9d1d9
+</div>
+
+<script>mermaid.initialize({ startOnLoad: true, theme: 'dark', securityLevel: 'loose' });</script>
+</body>
+</html>

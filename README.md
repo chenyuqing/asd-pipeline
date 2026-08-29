@@ -58,6 +58,12 @@ pip install -e .
 pip install -e '.[video]'
 ```
 
+API 服务依赖：
+
+```bash
+pip install -e '.[api]'
+```
+
 如果只想直接从源码运行 CLI，也可以不安装包：
 
 ```bash
@@ -178,6 +184,84 @@ python3 -m asd_pipeline.cli input.mp4 \
   -o outputs/run-001 \
   --annotations docs/annotation-example.json
 ```
+
+## API 服务用法
+
+当前 API 服务定位为**本机开发 / 验证服务**，只包装现有公共 Python API，不提供上传接口。
+
+启动服务：
+
+```bash
+./start.sh
+```
+
+默认监听：
+
+```text
+http://127.0.0.1:8000
+```
+
+也可以通过环境变量覆盖监听地址：
+
+```bash
+ASD_API_HOST=0.0.0.0 ASD_API_PORT=8010 ./start.sh
+```
+
+停止服务：
+
+```bash
+./stop.sh
+```
+
+健康检查：
+
+```bash
+curl http://127.0.0.1:8000/health
+```
+
+整跑接口：
+
+```bash
+curl -X POST http://127.0.0.1:8000/run \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "video_path": "input.mp4",
+    "output_dir": "outputs/run-001",
+    "start_s": 0,
+    "duration_s": 0
+  }'
+```
+
+阶段式接口：
+
+```bash
+curl -X POST http://127.0.0.1:8000/run-pipeline \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "video_path": "input.mp4",
+    "output_dir": "outputs/run-001",
+    "from_stage": "detect_faces",
+    "to_stage": "render_overlay",
+    "reuse_existing_artifacts": true
+  }'
+```
+
+接口说明：
+
+- `GET /health`：服务健康检查
+- `POST /run`：对应 `run_active_speaker_detection(...)`
+- `POST /run-pipeline`：对应 `run_active_speaker_detection_pipeline(...)`
+
+错误语义：
+
+- 输入参数错误返回 `400`
+- 运行时执行异常返回 `500`
+
+返回结果说明：
+
+- `/run` 返回完整结构化结果，与 Python API `result.to_dict()` 对齐
+- `/run-pipeline` 返回 `completed_stages`、`skipped_stages`、`result`、`artifacts`
+- `result` 为 `null` 时，表示本次阶段执行尚未产出最终结构化结果
 
 ## 输出工件
 

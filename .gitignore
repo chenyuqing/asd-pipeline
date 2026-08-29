@@ -7,8 +7,11 @@
 .venv-mps-test/
 .venv311/
 .wheelhouse/
+.api_server.pid
+api_server.log
 __pycache__/
 *.pyc
+src/asd_pipeline.egg-info/
 outputs/
 uploads/
 01.mp4

@@ -14,7 +14,7 @@ def _require_cv2():
     except ModuleNotFoundError as error:
         raise RuntimeError(
             "OpenCV is only required for video runtime. Install the optional dependency with "
-            "`pip install -e '.[video]'` before running the pipeline."
+            "`uv sync --extra video` (or `uv sync --extra api --extra video`) before running the pipeline."
         ) from error
     return cv2
 
